@@ -1,0 +1,30 @@
+#!/bin/zsh
+# Claude Code のステータスラインに、現在のアカウント名と作業フォルダを表示する。
+# settings.json の statusLine.command から呼ばれる（標準入力にセッション情報の JSON が渡される）。
+#   アカウントの判定: ccx が設定する CCX_ACCOUNT → CLAUDE_CONFIG_DIR のフォルダ名 → main
+
+input="$(cat)"
+
+account="${CCX_ACCOUNT:-}"
+if [[ -z "$account" ]]; then
+  if [[ -n "${CLAUDE_CONFIG_DIR:-}" && "${CLAUDE_CONFIG_DIR:A}" != "${HOME}/.claude" ]]; then
+    account="${CLAUDE_CONFIG_DIR:t}"
+  else
+    account="main"
+  fi
+fi
+
+# 表示名（メニューバーアプリ ClaudeSwitcher の displayNames と揃える）
+case "$account" in
+  main)    label="ALBONA" ;;
+  withfox) label="WithFox" ;;
+  *)       label="${account:u}" ;;
+esac
+
+cwd="$(print -r -- "$input" | /usr/bin/python3 -c 'import json,sys
+try: print(json.load(sys.stdin).get("workspace",{}).get("current_dir",""))
+except Exception: print("")' 2>/dev/null)"
+[[ -n "$cwd" ]] || cwd="$PWD"
+cwd="${cwd/#$HOME/~}"
+
+print -r -- "👤 ${label}  📁 ${cwd}"

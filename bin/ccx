@@ -8,6 +8,7 @@
 #   ccx add <name>          アカウントを追加（初回起動時に /login する）
 #   /switch [name]          （Claude Code 内）別アカウントに切り替えて同じ会話を再開
 #   ccx tab-switch [name]   前面の Terminal タブの Claude を切り替える（メニューバーから使用）
+#   ccx pick [args...]      起動時にアカウントを選んで起動（alias claude="ccx pick" で使用）
 #
 # 仕組み:
 #   main      = ~/.claude（従来どおり。CLAUDE_CONFIG_DIR を設定しない）
@@ -16,6 +17,9 @@
 #   CLAUDE.md・設定・skills・plugins・会話履歴・memory は ~/.claude へのシンボリックリンクで共有する。
 
 set -u
+
+# このスクリプト自身のパス（zsh では関数内の $0 が関数名になるため、ここで確定させる）
+SELF="${0:A}"
 
 MAIN_DIR="$HOME/.claude"
 ACCOUNTS_DIR="$HOME/.claude-accounts"
@@ -85,7 +89,7 @@ cmd_add() {
   name="$(normalize "${1:-}")"
   [[ -n "$name" ]] || die "使い方: ccx add <name>"
   valid_name "$name" || die "名前は英小文字・数字・-・_ のみ使えます: $1"
-  [[ "$name" == (main|list|ls|add|switch|tab-switch|current|help|_*) ]] && die "その名前は予約されています: $name"
+  [[ "$name" == (main|list|ls|add|switch|tab-switch|current|status|help|pick|_*) ]] && die "その名前は予約されています: $name"
   local dir; dir="$(config_dir_of "$name")"
   [[ -d "$dir" ]] && die "既に存在します: $name（$dir）"
   link_shared "$dir"
@@ -95,10 +99,33 @@ cmd_add() {
 
 SWITCH_DIR="$ACCOUNTS_DIR/.switch"
 
+# ~ で起動したときに使う作業用フォルダ
+WORK_DIR="$HOME/work"
+
+# 作業用フォルダを用意し、~ で使っていた memory を共有する（何度実行しても安全）
+#   memory は ~/.claude/projects/<フォルダ名を - でつないだもの>/memory に保存されるため、
+#   作業用フォルダ側の memory を ~ 側へのシンボリックリンクにする
+setup_workdir() {
+  mkdir -p "$WORK_DIR"
+  local home_proj="$MAIN_DIR/projects/${HOME//[^A-Za-z0-9]/-}"
+  local work_proj="$MAIN_DIR/projects/${WORK_DIR//[^A-Za-z0-9]/-}"
+  [[ -d "$home_proj/memory" ]] || return 0
+  mkdir -p "$work_proj"
+  if [[ ! -e "$work_proj/memory" && ! -L "$work_proj/memory" ]]; then
+    ln -s "$home_proj/memory" "$work_proj/memory"
+  fi
+}
+
 # claude を起動し、/switch で終了した場合は別アカウントで同じ会話を再開する
 launch() {
   local name="$1"; shift
   local dir rc flag target sid
+  # ホームフォルダの信頼は Claude Code に保存されず、起動・切替のたびに確認が出るため、
+  # ~ で起動された場合は作業用フォルダに移る（memory と ~ 配下の読み書きは setup_workdir で引き継ぐ）
+  if [[ "$PWD" == "$HOME" ]]; then
+    setup_workdir
+    cd "$WORK_DIR" || die "作業用フォルダに移動できません: $WORK_DIR"
+  fi
   while true; do
     if [[ "$name" == main ]]; then
       unset CLAUDE_CONFIG_DIR
@@ -115,9 +142,15 @@ launch() {
     [[ -f "$flag" ]] || exit $rc
     read -r target sid < "$flag"; rm -f "$flag"
     [[ -n "$target" && -n "$sid" ]] || exit $rc
-    print -u2 "↻ アカウントを $target に切り替えて会話を再開します…"
     name="$target"
-    set -- --resume "$sid"
+    # まだ一度も発言していない会話は保存されておらず --resume できないため、新しい会話で起動する
+    if [[ -f "$MAIN_DIR/projects/${PWD//[^A-Za-z0-9]/-}/$sid.jsonl" ]]; then
+      print -u2 "↻ アカウントを $target に切り替えて会話を再開します…"
+      set -- --resume "$sid"
+    else
+      print -u2 "↻ アカウントを $target に切り替えます（会話がまだないため新しく起動します）"
+      set --
+    fi
   done
 }
 
@@ -134,12 +167,26 @@ session_info() {
   return 1
 }
 
-# Terminal で前面に出ているタブの claude の pid を出力する
-front_tab_claude_pid() {
+# Terminal で前面に出ているタブの tty（例: ttys001）を出力する。ウインドウがなければ失敗
+front_tab_tty() {
   local tty
   tty="$(/usr/bin/osascript -e 'tell application "Terminal" to get tty of selected tab of front window' 2>/dev/null)" \
-    || die "Terminal のウインドウが見つかりません"
-  /bin/ps -t "${tty#/dev/}" -o pid=,comm= | /usr/bin/awk '$2=="claude"{print $1}' | /usr/bin/tail -1
+    || return 1
+  [[ -n "$tty" ]] || return 1
+  print -r -- "${tty#/dev/}"
+}
+
+# 指定 tty で動いている claude の pid を出力する（なければ空）
+tty_claude_pid() {
+  /bin/ps -t "${1#/dev/}" -o pid=,comm= 2>/dev/null | /usr/bin/awk '$2=="claude"{print $1}' | /usr/bin/tail -1
+}
+
+notify() {
+  /usr/bin/osascript - "$1" <<'APPLESCRIPT' >/dev/null 2>&1
+on run argv
+  display notification (item 1 of argv) with title "Claude アカウント切替"
+end run
+APPLESCRIPT
 }
 
 next_account() {
@@ -152,7 +199,8 @@ next_account() {
 switch_claude() {
   local pid="$1" target="${2:-}"
   local -a info names; names=($(account_names))
-  info=("${(@f)$(session_info "$pid")}") || die "Claude のセッション情報が見つかりません（pid $pid）"
+  info=("${(@f)$(session_info "$pid")}") \
+    || die "Claude のセッション情報が見つかりません（起動中か、フォルダの信頼確認が表示されている可能性があります）"
   local current="${info[1]}" sid="${info[2]}" cwd="${info[3]}"
   [[ -n "$target" ]] && target="$(normalize "$target")" || target="$(next_account "$current")"
   (( ${names[(I)$target]} )) || die "アカウント「$target」はありません。登録済み: ${(j:, :)names}"
@@ -168,22 +216,29 @@ switch_claude() {
     kill -TERM "$pid"
   else
     # 直接起動されている: 終了を待ってから同じタブで ccx を実行する（呼び出し元から切り離して実行）
-    local cmd="cd ${(q)cwd} && ccx $target --resume $sid"
+    local cmd="cd ${(q)cwd} && ccx $target"
+    # まだ一度も発言していない会話は保存されておらず --resume できないため、新しい会話で起動する
+    [[ -f "$MAIN_DIR/projects/${cwd//[^A-Za-z0-9]/-}/$sid.jsonl" ]] && cmd+=" --resume $sid"
     /usr/bin/python3 -c 'import os,sys
 if os.fork(): sys.exit(0)
 os.setsid()
 fd=os.open(os.devnull,os.O_RDWR)
 [os.dup2(fd,i) for i in (0,1,2)]
-os.execv(sys.argv[1],sys.argv[1:])' "$0" _reopen "$pid" "/dev/$tty" "$cmd"
+os.execv(sys.argv[1],sys.argv[1:])' "$SELF" _reopen "$pid" "/dev/$tty" "$cmd"
     kill -TERM "$pid"
   fi
   print "$current → $target に切り替えます"
 }
 
-# 内部用: claude の終了を待ち、tty が一致する Terminal タブでコマンドを実行する
+# 内部用: claude の終了を待ち、tty が一致する Terminal タブでコマンドを実行する。
+# claude が終了したことを確認できない場合は、入力欄に文字を打ち込まないよう何もせず中止する。
 cmd_reopen() {
   local pid="$1" tty="$2" cmd="$3" i
-  for i in {1..50}; do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  for i in {1..150}; do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  if kill -0 "$pid" 2>/dev/null || [[ -n "$(tty_claude_pid "$tty")" ]]; then
+    notify "Claude が終了しなかったため、切り替えを中止しました（${tty#/dev/}）"
+    return 1
+  fi
   sleep 0.3
   /usr/bin/osascript - "$tty" "$cmd" <<'APPLESCRIPT'
 on run argv
@@ -209,19 +264,40 @@ cmd_switch() {
   switch_claude "$CLAUDE_PID" "${1:-}"
 }
 
-# メニューバー等から呼ばれる: 前面の Terminal タブの claude を切り替える
+# メニューバー等から呼ばれる: Terminal タブの claude を切り替える
+#   ccx tab-switch [name]              前面のタブ
+#   ccx tab-switch --tty <tty> [name]  指定したタブ（メニューを開いた時点のタブを固定するため）
 cmd_tab_switch() {
-  local pid; pid="$(front_tab_claude_pid)"
-  [[ -n "$pid" ]] || die "前面の Terminal タブで Claude が動いていません"
+  local tty pid
+  if [[ "${1:-}" == --tty ]]; then
+    tty="${2:-}"; [[ -n "$tty" ]] || die "使い方: ccx tab-switch --tty <tty> [name]"
+    shift 2
+  else
+    tty="$(front_tab_tty)" || die "Terminal のウインドウが見つかりません"
+  fi
+  pid="$(tty_claude_pid "$tty")"
+  [[ -n "$pid" ]] || die "対象のタブ（${tty#/dev/}）で Claude が動いていません"
   switch_claude "$pid" "${1:-}"
+}
+
+# 前面の Terminal タブの状態を TSV 1 行で出力する: tty  状態  アカウント
+#   状態: running（アカウント判明）/ starting（claude は動いているがセッション情報なし）/ none
+cmd_status() {
+  local tty pid
+  tty="$(front_tab_tty)" || { printf '\tnone\t\n'; return 0; }
+  pid="$(tty_claude_pid "$tty")"
+  if [[ -z "$pid" ]]; then printf '%s\tnone\t\n' "$tty"; return 0; fi
+  local -a info
+  if info=("${(@f)$(session_info "$pid")}") && [[ -n "${info[1]:-}" ]]; then
+    printf '%s\trunning\t%s\n' "$tty" "${info[1]}"
+  else
+    printf '%s\tstarting\t\n' "$tty"
+  fi
 }
 
 # 前面の Terminal タブの claude のアカウント名（なければ空）
 cmd_current() {
-  local pid; pid="$(front_tab_claude_pid)"
-  [[ -n "$pid" ]] || return 0
-  local -a info; info=("${(@f)$(session_info "$pid")}")
-  print -r -- "${info[1]}"
+  cmd_status | /usr/bin/awk -F'\t' '{print $3}'
 }
 
 cmd_menu() {
@@ -238,6 +314,50 @@ cmd_menu() {
   launch "${names[$choice]}" "$@"
 }
 
+# メニュー・ステータスラインと揃えた表示名
+display_name() {
+  case "$1" in
+    main)    print ALBONA ;;
+    withfox) print WithFox ;;
+    *)       print -r -- "${1:u}" ;;
+  esac
+}
+
+LAST_FILE="$ACCOUNTS_DIR/.last"
+
+# `claude` から呼ばれる: 起動時にアカウントを選んでから claude を起動する
+#   数字キー 1 つで選択、Enter だけなら前回選んだアカウント。
+#   対話できない場合・-p/--print・claude のサブコマンド（auth, mcp など）はメニューを出さず main で実行する。
+cmd_pick() {
+  local a
+  if [[ ! -t 0 || ! -t 1 ]]; then launch main "$@"; fi
+  for a in "$@"; do [[ "$a" == (-p|--print) ]] && launch main "$@"; done
+  case "${1:-}" in
+    auth|mcp|config|doctor|update|upgrade|install|plugin|plugins|setup-token|migrate-installer|-v|--version|-h|--help)
+      launch main "$@" ;;
+  esac
+
+  local -a names; names=($(account_names))
+  local last; last="$(<"$LAST_FILE" 2>/dev/null)" || last=main
+  (( ${names[(I)$last]} )) || last=main
+  local i
+  print -u2 "どのアカウントで起動しますか？（Enter = $(display_name "$last")）"
+  for i in {1..${#names}}; do
+    printf '  %d) %-8s %s\n' "$i" "$(display_name "${names[$i]}")" "$(email_of "${names[$i]}")" >&2
+  done
+  local key
+  read -k1 -s "key?> " || exit 1
+  print -u2
+  local choice="$last"
+  if [[ "$key" == [1-9] ]] && (( key <= ${#names} )); then
+    choice="${names[$key]}"
+  elif [[ "$key" != $'\n' && "$key" != $'\r' ]]; then
+    die "中止しました"
+  fi
+  mkdir -p "$ACCOUNTS_DIR" && print -r -- "$choice" > "$LAST_FILE"
+  launch "$choice" "$@"
+}
+
 case "${1:-}" in
   "")            cmd_menu ;;
   -h|--help|help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' ;;
@@ -245,8 +365,10 @@ case "${1:-}" in
   list|ls)       [[ "${2:-}" == --tsv ]] && { for n in $(account_names); do printf '%s\t%s\n' "$n" "$(email_of "$n")"; done; } || cmd_list ;;
   add)           shift; cmd_add "${1:-}" ;;
   switch)        shift; cmd_switch "${1:-}" ;;
-  tab-switch)    shift; cmd_tab_switch "${1:-}" ;;
+  tab-switch)    shift; cmd_tab_switch "$@" ;;
   current)       cmd_current ;;
+  status)        cmd_status ;;
   _reopen)       shift; cmd_reopen "$@" ;;
+  pick)          shift; cmd_pick "$@" ;;
   *)             name="$(normalize "$1")"; shift; launch "$name" "$@" ;;
 esac

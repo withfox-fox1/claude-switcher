@@ -25,16 +25,19 @@ ccx <name> [args...]    指定アカウントで claude を起動
 ccx <name> -c           直近の会話を指定アカウントで再開
 ccx list                アカウントとログイン中のメールを表示
 ccx add <name>          アカウントを追加
-ccx tab-switch [name]   前面の Terminal タブの claude を切り替える（メニューバーアプリが使用）
+ccx tab-switch [--tty <tty>] [name]
+                        Terminal タブの claude を切り替える（--tty 省略時は前面タブ。メニューバーアプリが使用）
+ccx status              前面タブの状態を TSV で出力（tty / running・starting・none / アカウント）
 ```
 
-`/switch` を使うには、claude を ccx 経由で起動する必要がある（`~/.zshrc` に `alias claude="ccx main"`）。
+`/switch` を使うには、claude を ccx 経由で起動する必要がある（`~/.zshrc` に `alias claude="ccx pick"`。起動時にアカウントを選択し、Enter だけなら前回のアカウント）。
 
 ## メニューバーアプリ
 
-- 表示: 前面の Terminal タブのアカウント名（main / WithFox など）
+- 表示: 前面の Terminal タブのアカウント名（ALBONA / WithFox など）。起動中・フォルダの信頼確認中は「確認中…」
 - 操作: クリック →「◯◯ に切り替え」
-- 実処理: `~/.local/bin/ccx tab-switch <name>`
+- 実処理: `~/.local/bin/ccx tab-switch --tty <メニューを開いた時点のタブ> <name>`
+- 注意: ホームフォルダ（~）の信頼は保存されないため、~ で使うと切替のたびに信頼確認が出る。作業用フォルダで起動するのを推奨
 - ビルド・導入: `./build.sh install`（/Applications に上書きして起動）
 
 ## 導入（新しい Mac）

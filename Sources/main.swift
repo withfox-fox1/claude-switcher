@@ -28,11 +28,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
     private var current = ""
+    /// 前面タブの状態（ccx status の結果: running / starting / none）
+    private var state = "none"
+    /// メニューを開いた時点の前面タブ（切替対象をこのタブに固定する）
+    private var menuTty = ""
     /// 最後に前面タブで検出したアカウント（未検出なら `claude` = `ccx main` に合わせて main）
     private let lastKnownKey = "lastKnownAccount"
     private lazy var lastKnown = UserDefaults.standard.string(forKey: lastKnownKey) ?? "main"
     private var accounts: [(name: String, email: String)] = []
     private var timer: Timer?
+    /// 前面タブの確認が実行中か（確認が重ならないようにする）
+    private var refreshing = false
+    /// 登録済みアカウント一覧を最後に取得した時刻（一覧はほぼ変わらないため間引いて取得する）
+    private var accountsFetchedAt = Date.distantPast
+    /// Terminal が前面にある間の確認間隔（タブ切替を素早く反映する）と、それ以外の間隔
+    private let fastInterval: TimeInterval = 1
+    private let slowInterval: TimeInterval = 5
+    private let accountsInterval: TimeInterval = 30
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let button = statusItem.button {
@@ -45,29 +57,81 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         statusItem.menu = menu
         refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.refresh() }
+        // 1 秒ごとに起き、Terminal が前面なら毎回、それ以外は 5 秒ごとに確認する
+        var elapsed: TimeInterval = 0
+        timer = Timer.scheduledTimer(withTimeInterval: fastInterval, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            elapsed += self.fastInterval
+            if Self.terminalIsFrontmost() || elapsed >= self.slowInterval {
+                elapsed = 0
+                self.refresh()
+            }
+        }
+        timer?.tolerance = 0.2
+        // アプリを切り替えた瞬間にも確認する（Terminal へ戻ったときなど）
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.refresh() }
+    }
+
+    private static func terminalIsFrontmost() -> Bool {
+        return NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.Terminal"
     }
 
     /// 前面タブのアカウントと登録済みアカウントをバックグラウンドで取得してタイトルに反映する
     private func refresh(completion: (() -> Void)? = nil) {
+        guard !refreshing else { completion?(); return }
+        refreshing = true
+        let needAccounts = accounts.isEmpty || Date().timeIntervalSince(accountsFetchedAt) >= accountsInterval
         DispatchQueue.global(qos: .utility).async {
-            let cur = runCcx(["current"])
-            let list = runCcx(["list", "--tsv"])
-            let parsed: [(String, String)] = list.output.split(separator: "\n").compactMap { line in
-                let cols = line.split(separator: "\t", maxSplits: 1).map(String.init)
-                return cols.count == 2 ? (cols[0], cols[1]) : nil
+            let status = Self.parseStatus(runCcx(["status"]))
+            var parsed: [(String, String)]? = nil
+            if needAccounts {
+                let list = runCcx(["list", "--tsv"])
+                parsed = list.output.split(separator: "\n").compactMap { line in
+                    let cols = line.split(separator: "\t", maxSplits: 1).map(String.init)
+                    return cols.count == 2 ? (cols[0], cols[1]) : nil
+                }
             }
             DispatchQueue.main.async {
-                self.current = cur.status == 0 ? cur.output : ""
-                self.accounts = parsed.map { (name: $0.0, email: $0.1) }
-                if !self.current.isEmpty && self.current != self.lastKnown {
-                    self.lastKnown = self.current
-                    UserDefaults.standard.set(self.current, forKey: self.lastKnownKey)
+                if let parsed = parsed {
+                    self.accounts = parsed.map { (name: $0.0, email: $0.1) }
+                    self.accountsFetchedAt = Date()
                 }
-                // 前面タブで Claude が動いていなくても、最後に検出したアカウント名を表示し続ける
-                self.statusItem.button?.title = " " + self.displayName(self.current.isEmpty ? self.lastKnown : self.current)
+                self.apply(status)
+                self.refreshing = false
                 completion?()
             }
+        }
+    }
+
+    /// `ccx status` の出力（tty \t 状態 \t アカウント）を解析する
+    private static func parseStatus(_ r: CommandResult) -> (tty: String, state: String, account: String) {
+        guard r.status == 0 else { return ("", "none", "") }
+        // runCcx は前後の空白（タブを含む）を除去するため、空の列が欠けていても扱えるよう補う
+        var cols = r.output.components(separatedBy: "\t")
+        guard cols.count >= 2 else { return ("", "none", "") }
+        while cols.count < 3 { cols.append("") }
+        return (cols[0], cols[1], cols[2])
+    }
+
+    /// 取得した前面タブの状態をメニューバーの表示に反映する
+    private func apply(_ status: (tty: String, state: String, account: String)) {
+        state = status.state
+        current = status.state == "running" ? status.account : ""
+        if !current.isEmpty && current != lastKnown {
+            lastKnown = current
+            UserDefaults.standard.set(current, forKey: lastKnownKey)
+        }
+        switch state {
+        case "running":
+            statusItem.button?.title = " " + displayName(current)
+        case "starting":
+            // 起動中・フォルダの信頼確認中はアカウントを判定できないため、推測した名前は出さない
+            statusItem.button?.title = " 確認中…"
+        default:
+            // 前面タブで Claude が動いていなくても、最後に検出したアカウント名を表示し続ける
+            statusItem.button?.title = " " + displayName(lastKnown)
         }
     }
 
@@ -88,8 +152,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        // メニューを開いた時点の前面タブを取得して固定する（5 秒ごとの定期取得の結果は古い可能性がある）
+        let status = Self.parseStatus(runCcx(["status"]))
+        apply(status)
+        menuTty = status.tty
         let header: String
-        if current.isEmpty {
+        if state == "starting" {
+            header = "前面のタブの Claude は起動中です（フォルダの信頼確認が表示されていないか確認してください）"
+        } else if current.isEmpty {
             header = "前面の Terminal タブで Claude が動いていません（最後に使用: \(displayName(lastKnown))）"
         } else {
             let email = accounts.first { $0.name == current }?.email ?? ""
@@ -115,13 +185,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(login)
         let quit = NSMenuItem(title: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
-        refresh()
     }
 
     @objc private func switchAccount(_ sender: NSMenuItem) {
-        guard let name = sender.representedObject as? String else { return }
+        guard let name = sender.representedObject as? String, !menuTty.isEmpty else { return }
+        let tty = menuTty
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = runCcx(["tab-switch", name])
+            let result = runCcx(["tab-switch", "--tty", tty, name])
             DispatchQueue.main.async {
                 if result.status != 0 { self.showError(result.output) }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.refresh() }
