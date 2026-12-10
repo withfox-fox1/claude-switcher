@@ -14,12 +14,9 @@ if [[ -z "$account" ]]; then
   fi
 fi
 
-# 表示名（メニューバーアプリ ClaudeSwitcher の displayNames と揃える）
-case "$account" in
-  main)    label="ALBONA" ;;
-  withfox) label="WithFox" ;;
-  *)       label="${account:u}" ;;
-esac
+# 表示名（メニューバーアプリ ClaudeSwitcher の displayNames と揃える。Mac ごとの上書きも ccx が反映）
+label="$("${0:A:h}/ccx" _label "$account" 2>/dev/null)" || label=""
+[[ -n "$label" ]] || label="${account:u}"
 
 cwd="$(print -r -- "$input" | /usr/bin/python3 -c 'import json,sys
 try: print(json.load(sys.stdin).get("workspace",{}).get("current_dir",""))

@@ -315,7 +315,12 @@ cmd_menu() {
 }
 
 # メニュー・ステータスラインと揃えた表示名
+#   Mac ごとの上書き（メニューバーアプリと共通の UserDefaults displayNames）を優先する
 display_name() {
+  local override
+  override="$(/usr/bin/defaults export jp.co.withfox.ClaudeSwitcher - 2>/dev/null \
+    | /usr/bin/plutil -extract "displayNames.$1" raw -o - - 2>/dev/null)" || override=""
+  if [[ -n "$override" ]]; then print -r -- "$override"; return; fi
   case "$1" in
     main)    print ALBONA ;;
     withfox) print WithFox ;;
@@ -370,5 +375,6 @@ case "${1:-}" in
   status)        cmd_status ;;
   _reopen)       shift; cmd_reopen "$@" ;;
   pick)          shift; cmd_pick "$@" ;;
+  _label)        display_name "${2:-main}" ;;
   *)             name="$(normalize "$1")"; shift; launch "$name" "$@" ;;
 esac

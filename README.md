@@ -40,11 +40,12 @@ ccx status              前面タブの状態を TSV で出力（tty / running�
 - 注意: ホームフォルダ（~）の信頼は保存されないため、~ で使うと切替のたびに信頼確認が出る。作業用フォルダで起動するのを推奨
 - ビルド・導入: `./build.sh install`（/Applications に上書きして起動）
 
-## 導入（新しい Mac）
+## 導入・更新（どの Mac も同じ手順）
 
 ```sh
-ln -s ~/claude-switcher/bin/ccx ~/.local/bin/ccx
-mkdir -p ~/.claude/commands && ln -s ~/claude-switcher/commands/switch.md ~/.claude/commands/switch.md
-./build.sh install
-ccx add <name>   # 追加アカウントごとに実行し、/login する
+git clone https://github.com/withfox-fox1/claude-switcher.git ~/claude-switcher   # 初回のみ（以降は git pull）
+cd ~/claude-switcher && git pull && ./setup.sh
+ccx add <name>   # 追加アカウントがまだない場合のみ。アカウントごとに実行し、/login する
 ```
+
+setup.sh はシンボリックリンク、`~/.zshrc` の alias、`~/.claude/settings.json` の statusLine・additionalDirectories、~/work、表示名（main のログインメールから判定）、メニューバーアプリの導入をまとめて行う。何度実行しても安全。
