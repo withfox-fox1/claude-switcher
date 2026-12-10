@@ -11,13 +11,13 @@
 - ccx・switch.md を本リポジトリへ移し、元の場所はシンボリックリンク化
 - メニューバー: 前面タブで Claude が動いていなくても、最後に検出したアカウント名（未検出時は main）を表示し続けるよう変更（UserDefaults `lastKnownAccount`）
 
-- 11/19 不安定さの修正（実機テスト済み・未コミット）
+- 11/19 不安定さの修正（実機テスト済み・e776a71 でコミット済み）
   - 切替対象をメニューを開いた時点のタブに固定（`tab-switch --tty`）。以前は実行時点の前面タブを対象にしており、別タブが切り替わることがあった
   - 直接起動した claude の切替が常に失敗していた不具合を修正（zsh の関数内 `$0` が関数名になり、開き直し処理が起動していなかった → `SELF` に変更）
   - 開き直し時、claude の終了を確認できない場合は入力欄へ打ち込まず中止して通知（待機 5 秒 → 15 秒）
   - 起動中・信頼確認中は「確認中…」と表示（以前は最後のアカウント名が出てズレていた）
 
-- 12/9 使いにくさの改善（未コミット）
+- 12/9 使いにくさの改善（e776a71 でコミット済み）
   - ~ で起動すると ~/work に移って起動（~ の信頼は保存されず、切替のたびに確認が出て、初期選択「No, exit」で終了→失敗に見えていた）。memory は ~/.claude/projects/-Users-endo-work/memory → -Users-endo/memory のシンボリックリンクで共有、settings.json の permissions.additionalDirectories に /Users/endo を追加（変更前は ~/.claude/settings.json.bak-20261209）。~ からの起動で cwd=~/work・memory 読込を確認済み
   - ステータスラインにアカウント名を表示（bin/ccx-statusline → ~/.local/bin、settings.json の statusLine）
   - メニューバー: Terminal が前面の間は 1 秒ごと、アプリ切替時にも即確認（それ以外は 5 秒ごと、アカウント一覧は 30 秒ごと）。/Applications に導入、Terminal 前面で約 1 秒間隔の確認・CPU 約 1% を確認済み。タブ切替時の表示は目視確認待ち
