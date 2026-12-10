@@ -1,6 +1,6 @@
 # PROGRESS
 
-最終更新: 2026-12-09
+最終更新: 2026-12-10
 
 ## 完了
 - ccx 本体（main / withfox の 2 アカウント構成、設定・会話履歴・memory は共有）
@@ -26,7 +26,10 @@
   - 起動時のアカウント選択: `ccx pick`（数字キー 1 つで選択、Enter = 前回のアカウント、前回は ~/.claude-accounts/.last）。~/.zshrc の alias を `claude="ccx pick"` に変更。-p・auth/mcp 等のサブコマンド・非対話時はメニューなしで main。実機で 2→WithFox 起動、Enter→前回（WithFox）起動、pick 起動のタブをメニューバー同等の tab-switch で main へ切替を確認済み。途中の切替はメニューバーを使う方針（ユーザー指定）
   - Chrome が使えない原因: Claude in Chrome は claude.ai アカウント単位で接続される。12/9 時点で withfox は 1 台接続、main は 0 台
 
+- 12/10 setup.sh を追加（c25a020、push 済み）: どの Mac も `git pull && ./setup.sh` で同じ構成になる。表示名の Mac ごとの上書き（UserDefaults displayNames）をステータスライン・起動メニューにも反映。このMacで再実行して変更なし、空の HOME で新規導入と再実行を確認済み
+
 ## 次の作業
+- 2 台目の Mac で `cd ~/claude-switcher && git pull && ./setup.sh` を実行（ユーザー作業）→ 起動メニュー・ステータスライン・メニューバーを確認
 - ユーザー作業: main 用の Chrome プロフィールで Claude 拡張に main のアカウントでログイン → main で list_connected_browsers が 1 台以上になるか確認
 - ~/work の信頼確認（main・withfox で各 1 回）後、実機で切替を確認
 - 古い ~ の会話は ~/work からは --resume で見つからない（~ で `claude --resume` すると ~/work に移るため）
